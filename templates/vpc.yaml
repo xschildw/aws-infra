@@ -60,9 +60,19 @@ Parameters:
       - true
       - false
     Default: true
+  EnableVpcFlowLog:
+    Type: String
+    Description: >
+      true to enable VPC flow log to Cloudwatch logs
+      false (default) to disable VPC flow log
+    AllowedValues:
+      - true
+      - false
+    Default: false
 Conditions:
   EnableS3GatewayEndpoint: !Equals [!Ref IncludeS3GatewayEndpoint, true]
   EnableBastianSecurityGroup: !Equals [!Ref IncludeBastianSecurityGroup, true]
+  EnableVpcFlowLog: !Equals [!Ref EnableVpcFlowLog, true]
 Mappings:
   SubnetConfig:
     VPC:
@@ -571,6 +581,48 @@ Resources:
         - !Ref PublicRouteTable
         - !Ref PrivateRouteTable
       ServiceName: "com.amazonaws.us-east-1.s3"
+  # Create role, Cloudwatch log group and VPC flow log if enabled
+  DeliverLogRole:
+    Type: AWS::IAM::Role
+    Condition: EnableVpcFlowLog
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRole
+            Principal:
+              Service:
+                - vpc-flow-logs.amazonaws.com
+      Policies:
+        - PolicyName: DeliverToCloudWatchLogPolicy
+          PolicyDocument:
+            Version: 2012-10-17
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogGroups
+                  - logs:DescribeLogStreams
+                Resource: "*"
+  FlowLogCloudwatchGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: EnableVpcFlowLog
+    Properties:
+      LogGroupName: !Join ['/', [!Sub "/aws/vpcflowlog/${AWS::AccountId}", !Ref VPC]]
+  VpcFlowLog:
+    Type: AWS::EC2::FlowLog
+    Condition: EnableVpcFlowLog
+    Properties:
+      DeliverLogsPermissionArn: !GetAtt DeliverLogRole.Arn
+      DestinationOptions: plain-text
+      LogDestination: !GetAtt FlowLogCloudwatchGroup.Arn
+      LogDestinationType: cloud-watch-logs
+      ResourceId: !Ref VPC
+      ResourceType: VPC
+      TrafficType: ALL
 Outputs:
   VPCId:
     Description: "VPCId of the newly created VPC"
@@ -672,3 +724,9 @@ Outputs:
     Value: !Ref S3GatewayEndpoint
     Export:
       Name: !Sub '${AWS::Region}-${AWS::StackName}-S3GatewayEndpointId'
+  VpcFlowLogCloudwatchGroupArn:
+    Description: ARN of the VPC flow log Cloudwatch log group
+    Condition: EnableVpcFlowLog
+    Value: !GetAtt FlowLogCloudwatchGroup.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-VpcFlowLogCloudwatchGroupArn'
